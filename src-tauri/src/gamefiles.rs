@@ -712,7 +712,8 @@ pub fn launch_game(
         .map_err(|e| e.to_string())?;
     let log_clone = log_file.try_clone().map_err(|e| e.to_string())?;
 
-    let game_args = game_arguments(&loader_json, &vars);
+    let mut game_args = game_arguments(&version_json, &vars);
+    game_args.extend(game_arguments(&loader_json, &vars));
     use std::os::windows::process::CommandExt;
     let mut command = std::process::Command::new(&java);
     command.creation_flags(0x08000000);

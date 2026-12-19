@@ -432,7 +432,7 @@ impl Client {
         let mut buf = vec![0u8; 64 * 1024];
         while remaining > 0 {
             let want = std::cmp::min(buf.len() as u64, remaining) as usize;
-            let read = tokio::time::timeout(Duration::from_secs(30), self.stream.read(&mut buf[..want]))
+            let read = tokio::time::timeout(Duration::from_secs(120), self.stream.read(&mut buf[..want]))
                 .await
                 .context("Таймаут чтения от сервера")??;
             anyhow::ensure!(read > 0, "Обрыв соединения: {rel}");
