@@ -300,7 +300,7 @@ async fn run_tasks(tasks: Vec<FileTask>, progress: &mut Progress) -> Result<()> 
         }
         (label, size, result)
     }))
-    .buffer_unordered(6);
+    .buffer_unordered(20);
     while let Some((label, size, result)) = stream.next().await {
         if is_cancelled() {
             anyhow::bail!("cancelled");

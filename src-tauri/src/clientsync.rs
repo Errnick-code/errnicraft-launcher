@@ -41,6 +41,7 @@ pub struct PingView {
     pub host: String,
     pub port: u16,
     pub chunk_mb: u64,
+    pub max_concurrent_tasks: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -280,9 +281,18 @@ impl Client {
 
     async fn read_exact_buf(&mut self, len: usize) -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
-        tokio::time::timeout(Duration::from_secs(30), self.stream.read_exact(&mut buf))
-            .await
-            .context("Таймаут чтения от сервера")??;
+        let mut filled = 0usize;
+        let started = tokio::time::Instant::now();
+        while filled < len {
+            if started.elapsed() > Duration::from_secs(600) {
+                anyhow::bail!("Таймаут чтения от сервера: загрузка одного файла заняла слишком долго");
+            }
+            let n = tokio::time::timeout(Duration::from_secs(30), self.stream.read(&mut buf[filled..]))
+                .await
+                .context("Таймаут чтения от сервера")??;
+            anyhow::ensure!(n > 0, "Обрыв соединения с сервером");
+            filled += n;
+        }
         Ok(buf)
     }
 
@@ -323,6 +333,7 @@ impl Client {
             host,
             port,
             chunk_mb: 0,
+            max_concurrent_tasks: 0,
         };
         if status != STATUS_OK {
             return Ok(empty(String::new(), 0));
@@ -332,7 +343,7 @@ impl Client {
             return Ok(empty(String::new(), 0));
         }
         let mc_version = self.read_string().await?;
-        let _max_concurrent = self.read_i32().await?;
+        let max_concurrent = self.read_i32().await?.max(0) as u64;
         let chunk_mb = self.read_i32().await? as u64;
         let mut loader = String::new();
         let mut loader_version = String::new();
@@ -352,6 +363,7 @@ impl Client {
             host: String::new(),
             port: 0,
             chunk_mb,
+            max_concurrent_tasks: max_concurrent,
         })
     }
 
@@ -1461,109 +1473,300 @@ async fn install_inner(
     }
 
     let (host, port) = resolve_address(&address);
-    let mut download_client: Option<Client> = None;
-    let mut i = 0usize;
-    while i < downloads.len() {
+    {
+        use futures::StreamExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn emit_shared(
+            app: &AppHandle,
+            done_files: &AtomicUsize,
+            bytes_done: &std::sync::atomic::AtomicU64,
+            total_files: usize,
+            total_bytes: u64,
+            path: &str,
+        ) {
+            let _ = app.emit(
+                "sync-progress",
+                serde_json::json!({
+                    "done": done_files.load(Ordering::SeqCst),
+                    "total": total_files,
+                    "path": path,
+                    "bytes_done": bytes_done.load(Ordering::SeqCst),
+                    "bytes_total": total_bytes,
+                    "stage": "mods",
+                }),
+            );
+        }
+
+        let worker_count = if ping.max_concurrent_tasks == 0 {
+            8usize
+        } else {
+            (ping.max_concurrent_tasks as usize).clamp(1, 12)
+        };
+        let worker_count = worker_count.min(downloads.len().max(1));
+        let shared: std::sync::Arc<Vec<DiffEntryInternal>> =
+            std::sync::Arc::new(downloads.iter().map(|e| (*e).clone()).collect());
+        let counter = std::sync::Arc::new(AtomicUsize::new(0));
+        let done_files = std::sync::Arc::new(AtomicUsize::new(progress.done_files));
+        let bytes_done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(progress.bytes_done));
+        let fail_slot: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        let total_files = progress.total_files;
+        let total_bytes = progress.bytes_total;
+        let mut stream = futures::stream::iter(0..worker_count)
+            .map(|_| {
+                let shared = shared.clone();
+                let counter = counter.clone();
+                let done_files = done_files.clone();
+                let bytes_done = bytes_done.clone();
+                let fail_slot = fail_slot.clone();
+                let fail_slot_front = fail_slot.clone();
+                let host = host.clone();
+                let app = app.clone();
+                let cache_dir = cache_dir.clone();
+                async move {
+                    let mut client: Option<Client> = None;
+                    loop {
+                        if let Ok(slot) = fail_slot.lock() {
+                            if slot.is_some() {
+                                return Ok::<(), String>(());
+                            }
+                        }
+                        if is_cancelled() {
+                            return Err("cancelled".to_string());
+                        }
+                        let start_index = counter.fetch_add(4, Ordering::SeqCst);
+                        if start_index >= shared.len() {
+                            return Ok::<(), String>(());
+                        }
+                        let end_index = std::cmp::min(start_index + 4, shared.len());
+                        let group: Vec<DiffEntryInternal> = shared[start_index..end_index].to_vec();
+
+                        if client.is_none() {
+                            match Client::connect(&host, port).await {
+                                Ok(c) => client = Some(c),
+                                Err(e) => {
+                                    if let Ok(mut slot) = fail_slot_front.lock() {
+                                        if slot.is_none() {
+                                            *slot = Some(e.to_string());
+                                        }
+                                    }
+                                    return Ok::<(), String>(());
+                                }
+                            }
+                        }
+
+                        let small: Vec<&DiffEntryInternal> =
+                            group.iter().filter(|e| e.size <= chunk_bytes).collect();
+                        if !small.is_empty() {
+                            let rels: Vec<String> = small.iter().map(|e| e.remote_path.clone()).collect();
+                            let mut attempts = 0;
+                            let results = loop {
+                                let attempt_result = client.as_mut().unwrap().get_batch(&rels).await;
+                                match attempt_result {
+                                    Ok(r) => break r,
+                                    Err(e) => {
+                                        if is_cancelled() {
+                                            return Err("cancelled".to_string());
+                                        }
+                                        if attempts >= 1 {
+                                            if let Ok(mut slot) = fail_slot_front.lock() {
+                                                if slot.is_none() {
+                                                    *slot = Some(e.to_string());
+                                                }
+                                            }
+                                            return Ok::<(), String>(());
+                                        }
+                                        attempts += 1;
+                                        match Client::connect(&host, port).await {
+                                            Ok(c) => client = Some(c),
+                                            Err(ce) => {
+                                                if let Ok(mut slot) = fail_slot_front.lock() {
+                                                    if slot.is_none() {
+                                                        *slot = Some(ce.to_string());
+                                                    }
+                                                }
+                                                return Ok::<(), String>(());
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            for (rel, status, data) in &results {
+                                if *status != STATUS_OK {
+                                    if let Ok(mut slot) = fail_slot_front.lock() {
+                                        if slot.is_none() {
+                                            *slot = Some(format!("Файл недоступен: {rel}"));
+                                        }
+                                    }
+                                    return Ok::<(), String>(());
+                                }
+                                let write_entry = small
+                                    .iter()
+                                    .find(|e| &e.remote_path == rel)
+                                    .map(|e| *e)
+                                    .unwrap_or(&group[0]);
+                                let target = cache_path(&cache_dir, write_entry);
+                                if let Err(e) = std::fs::write(&target, data) {
+                                    if let Ok(mut slot) = fail_slot_front.lock() {
+                                        if slot.is_none() {
+                                            *slot = Some(e.to_string());
+                                        }
+                                    }
+                                    return Ok::<(), String>(());
+                                }
+                                let n = done_files.fetch_add(1, Ordering::SeqCst) + 1;
+                                bytes_done.fetch_add(data.len() as u64, Ordering::SeqCst);
+                                let _ = n;
+                                emit_shared(&app, &done_files, &bytes_done, total_files, total_bytes, rel);
+                            }
+                            let _ = &small;
+                        }
+
+                        for entry in group.iter().filter(|e| e.size > chunk_bytes) {
+                            let cache = cache_path(&cache_dir, entry);
+                            let mut file = match std::fs::File::create(&cache) {
+                                Ok(f) => f,
+                                Err(e) => {
+                                    if let Ok(mut slot) = fail_slot_front.lock() {
+                                        if slot.is_none() {
+                                            *slot = Some(e.to_string());
+                                        }
+                                    }
+                                    return Ok::<(), String>(());
+                                }
+                            };
+                            let mut offset: u64 = 0;
+                            let file_started = tokio::time::Instant::now();
+                            let mut failed: Option<String> = None;
+                            while offset < entry.size {
+                                if is_cancelled() {
+                                    return Err("cancelled".to_string());
+                                }
+                                if file_started.elapsed() > Duration::from_secs(900) {
+                                    failed = Some(format!(
+                                        "Скачивание одного файла заняло слишком долго: {}",
+                                        entry.remote_path
+                                    ));
+                                    break;
+                                }
+                                let length = std::cmp::min(chunk_bytes, entry.size - offset);
+                                let mut attempts = 0;
+                                loop {
+                                    match client
+                                        .as_mut()
+                                        .unwrap()
+                                        .get_chunk_to_file(&entry.remote_path, offset, length, &mut file)
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            offset += length;
+                                            bytes_done.fetch_add(length, Ordering::SeqCst);
+                                            emit_shared(
+                                                &app,
+                                                &done_files,
+                                                &bytes_done,
+                                                total_files,
+                                                total_bytes,
+                                                &entry.remote_path,
+                                            );
+                                            break;
+                                        }
+                                        Err(e) => {
+                                            if is_cancelled() {
+                                                return Err("cancelled".to_string());
+                                            }
+                                            if attempts >= 1 {
+                                                failed = Some(e.to_string());
+                                                break;
+                                            }
+                                            attempts += 1;
+                                            use std::io::{Seek, SeekFrom};
+                                            match Client::connect(&host, port).await {
+                                                Ok(c) => {
+                                                    client = Some(c);
+                                                    let _ = file.seek(SeekFrom::Start(offset));
+                                                }
+                                                Err(ce) => {
+                                                    failed = Some(ce.to_string());
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if failed.is_some() {
+                                    break;
+                                }
+                            }
+                            drop(file);
+                            if let Some(msg) = failed {
+                                if let Ok(mut slot) = fail_slot_front.lock() {
+                                    if slot.is_none() {
+                                        *slot = Some(msg);
+                                    }
+                                }
+                                return Ok::<(), String>(());
+                            }
+                            done_files.fetch_add(1, Ordering::SeqCst);
+                            emit_shared(
+                                &app,
+                                &done_files,
+                                &bytes_done,
+                                total_files,
+                                total_bytes,
+                                &entry.remote_path,
+                            );
+                        }
+                    }
+                }
+            })
+            .buffer_unordered(worker_count);
+
+        let mut worker_error: Option<String> = None;
+        while let Some(result) = stream.next().await {
+            if let Err(e) = result {
+                worker_error = Some(e);
+                break;
+            }
+        }
+        if let Some(e) = worker_error {
+            if e == "cancelled" || is_cancelled() {
+                let _ = std::fs::remove_dir_all(&cache_dir);
+                anyhow::bail!("cancelled");
+            }
+            return Err(anyhow::anyhow!(e));
+        }
+        if let Ok(slot) = fail_slot.lock() {
+            if let Some(msg) = slot.as_ref() {
+                return Err(anyhow::anyhow!(msg.clone()));
+            }
+        }
         if is_cancelled() {
             let _ = std::fs::remove_dir_all(&cache_dir);
             anyhow::bail!("cancelled");
         }
-        let entry = downloads[i];
-        let cache = cache_path(&cache_dir, entry);
-        if entry.size > chunk_bytes {
-            if download_client.is_none() {
-                download_client = Some(Client::connect(&host, port).await?);
-            }
-            let mut client = download_client.as_mut().unwrap();
-            let mut file = std::fs::File::create(&cache)?;
-            let mut offset: u64 = 0;
-            while offset < entry.size {
-                if is_cancelled() {
-                    drop(file);
-                    let _ = std::fs::remove_dir_all(&cache_dir);
-                    anyhow::bail!("cancelled");
-                }
-                let length = std::cmp::min(chunk_bytes, entry.size - offset);
-                let mut attempts = 0;
-                loop {
-                    match client.get_chunk_to_file(&entry.remote_path, offset, length, &mut file).await {
-                        Ok(()) => {
-                            offset += length;
-                            break;
-                        }
-                        Err(e) => {
-                            if is_cancelled() {
-                                drop(file);
-                                let _ = std::fs::remove_dir_all(&cache_dir);
-                                anyhow::bail!("cancelled");
-                            }
-                            if attempts >= 1 {
-                                return Err(e);
-                            }
-                            attempts += 1;
-                            use std::io::{Seek, SeekFrom};
-                            download_client = Some(Client::connect(&host, port).await?);
-                            file.seek(SeekFrom::Start(offset))?;
-                            client = download_client.as_mut().unwrap();
-                        }
-                    }
-                }
-            }
-            drop(file);
-            progress.file_done(entry.size, &entry.remote_path);
-        } else {
-            let group_end = std::cmp::min(i + 4, downloads.len());
-            let group: Vec<&DiffEntryInternal> = downloads[i..group_end].to_vec();
-            if download_client.is_none() {
-                download_client = Some(Client::connect(&host, port).await?);
-            }
-            let rels: Vec<String> = group.iter().map(|e| e.remote_path.clone()).collect();
-            let first = download_client.as_mut().unwrap().get_batch(&rels).await;
-            let results = match first {
-                Ok(r) => r,
-                Err(e) => {
-                    if is_cancelled() {
-                        let _ = std::fs::remove_dir_all(&cache_dir);
-                        anyhow::bail!("cancelled");
-                    }
-                    download_client = Some(Client::connect(&host, port).await?);
-                    match download_client.as_mut().unwrap().get_batch(&rels).await {
-                        Ok(r) => r,
-                        Err(_) => return Err(e),
-                    }
-                }
-            };
-            for (rel, status, data) in &results {
-                if is_cancelled() {
-                    let _ = std::fs::remove_dir_all(&cache_dir);
-                    anyhow::bail!("cancelled");
-                }
-                anyhow::ensure!(*status == STATUS_OK, "Файл недоступен: {rel}");
-                let write_entry = group.iter().find(|e| &e.remote_path == rel).context("Неожиданный файл в пакете")?;
-                let target = cache_path(&cache_dir, write_entry);
-                std::fs::write(&target, data)?;
-                progress.file_done(data.len() as u64, rel);
-            }
-            i = group_end;
-            continue;
-        }
-        i += 1;
     }
 
-    for entry in &downloads {
-        if is_cancelled() {
-            let _ = std::fs::remove_dir_all(&cache_dir);
-            anyhow::bail!("cancelled");
+    progress.phase("Проверка скачанных файлов…");
+    {
+        let cache_paths: Vec<PathBuf> = downloads.iter().map(|e| cache_path(&cache_dir, e)).collect();
+        let hashes = sha256_many(&cache_paths);
+        for (entry, actual) in downloads.iter().zip(hashes.iter()) {
+            if is_cancelled() {
+                let _ = std::fs::remove_dir_all(&cache_dir);
+                anyhow::bail!("cancelled");
+            }
+            let expected = expected_hash(&manifest, entry);
+            anyhow::ensure!(
+                actual.eq_ignore_ascii_case(&expected),
+                "Хэш не совпал: {}",
+                entry.key
+            );
         }
-        let cache = cache_path(&cache_dir, entry);
-        let actual = sha256_file(&cache);
-        let expected = expected_hash(&manifest, entry);
-        anyhow::ensure!(
-            actual.eq_ignore_ascii_case(&expected),
-            "Хэш не совпал: {}",
-            entry.key
-        );
     }
+    progress.step("mods");
 
     let backup_dir = cache_dir.join("backup");
     std::fs::create_dir_all(&backup_dir)?;
