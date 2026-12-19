@@ -1,0 +1,16 @@
+{
+  "pack_version": "2026.12.19",
+  "minecraft": "26.1.2",
+  "fabric_loader": "0.20.1",
+  "fabric_api": "0.155.5+26.1.2",
+  "server": "d6.rustix.me:26529",
+  "files": [
+    {
+      "path": "mods/fabric-api-0.155.5+26.1.2.jar",
+      "url": "https://example.invalid/errnicraft/mods/fabric-api-0.155.5+26.1.2.jar",
+      "sha1": "0000000000000000000000000000000000000000",
+      "size": 0,
+      "overwrite": false
+    }
+  ]
+}
