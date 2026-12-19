@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 mod accounts;
 mod clientsync;
 mod gamefiles;
