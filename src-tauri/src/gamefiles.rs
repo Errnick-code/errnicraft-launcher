@@ -712,7 +712,9 @@ pub fn launch_game(
     let log_clone = log_file.try_clone().map_err(|e| e.to_string())?;
 
     let game_args = game_arguments(&loader_json, &vars);
+    use std::os::windows::process::CommandExt;
     let mut command = std::process::Command::new(&java);
+    command.creation_flags(0x08000000);
     command
         .current_dir(&dir)
         .arg(format!("-Djava.library.path={}", natives_dir.display()))

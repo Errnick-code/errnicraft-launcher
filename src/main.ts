@@ -121,6 +121,11 @@ document.addEventListener("pointerdown", (event) => {
 });
 
 const win = getCurrentWindow();
+document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
+  if (event.button !== 0) return;
+  if ((event.target as Element).closest("button")) return;
+  void win.startDragging().catch(() => undefined);
+});
 document.querySelector("#win-min")?.addEventListener("click", () => void win.minimize());
 document.querySelector("#win-close")?.addEventListener("click", () => {
   if (installing) {

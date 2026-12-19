@@ -85,8 +85,10 @@ fn candidate_dirs() -> Vec<PathBuf> {
 fn java_version_label(exe: &PathBuf) -> String {
     let java_exe = exe.with_file_name("java.exe");
     let target = if java_exe.exists() { &java_exe } else { exe };
+    use std::os::windows::process::CommandExt;
     let output = std::process::Command::new(target)
         .arg("-version")
+        .creation_flags(0x08000000)
         .output();
     match output {
         Ok(out) => {
