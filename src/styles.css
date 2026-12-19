@@ -1190,7 +1190,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mem-snaps .snap { top: 50%; transform: translate(-50%, -50%); }
 .mem-snaps .snap.minor { width: 2px; height: 12px; }
 .mem-snaps .snap.major { width: 3px; height: 16px; }
-.launcher-versions-box { width: 740px; max-width: calc(100vw - 48px); padding: 0; overflow: hidden; }
+.launcher-versions-box { width: 740px; max-width: calc(100vw - 48px); padding: 0; overflow: hidden; text-align: left; }
+.lv-body-text { text-align: left; }
+.lv-body-text .lv-line { line-height: 1.5; }
+.lv-body-text .lv-line.heading { font-size: 15px; }
 .lv-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .lv-titlewrap { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .lv-icon {
