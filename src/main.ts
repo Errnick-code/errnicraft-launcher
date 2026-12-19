@@ -162,6 +162,7 @@ let contentEntries: ContentEntry[] = [];
 let kindFilter = "all";
 let sortDesc = false;
 let logLinesCache: string[] = [];
+let currentLogFile = "latest.log";
 let logStickBottom = true;
 let logRenderSig = "";
 let logFilter = "all";
@@ -674,7 +675,7 @@ function syncRamUi() {
   const fill = document.querySelector<HTMLElement>("#ram-fill");
   if (fill) fill.style.width = `${pct}%`;
   const filled = document.querySelector<HTMLElement>("#ram-snaps-filled");
-  if (filled) filled.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+  if (filled) filled.style.clipPath = `inset(-12px ${100 - pct}% -12px 0)`;
   const tickPoints: { point: number; major: boolean }[] = [];
   for (let point = 6144; point < ramMaxMb; point += 1024) {
     tickPoints.push({ point, major: RAM_SNAPS.includes(point) });
@@ -1601,7 +1602,7 @@ function updateLogBottomBtn() {
 }
 
 async function loadLog() {
-  const lines = await invoke<string[]>("get_log_tail", { lines: 300 }).catch(() => [] as string[]);
+  const lines = await invoke<string[]>("get_log_tail", { lines: 300, file: currentLogFile }).catch(() => [] as string[]);
   const sig = lines.join("\n");
   if (sig === logRenderSig) return;
   logRenderSig = sig;
@@ -1628,8 +1629,56 @@ document.querySelector("#log-to-bottom")?.addEventListener("click", () => {
 });
 
 document.querySelector<HTMLInputElement>("#log-search")?.addEventListener("input", renderLog);
+interface LogFileView {
+  name: string;
+  size: number;
+  modified_unix: number;
+}
+
+async function renderLogFileMenu() {
+  const menu = document.querySelector<HTMLElement>("#log-file-menu");
+  if (!menu) return;
+  menu.replaceChildren();
+  const files = await invoke<LogFileView[]>("list_log_files").catch(() => [] as LogFileView[]);
+  if (files.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "lv-empty";
+    empty.textContent = "Файлов логов нет";
+    menu.appendChild(empty);
+    return;
+  }
+  for (const file of files) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "drop-item";
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    const size = document.createElement("span");
+    size.className = "lf-size";
+    size.textContent = humanSize(file.size);
+    item.append(name, size);
+    item.addEventListener("click", () => {
+      currentLogFile = file.name;
+      setText(document.querySelector("#log-file-name"), file.name);
+      logRenderSig = "";
+      logStickBottom = true;
+      menu.hidden = true;
+      void loadLog();
+    });
+    menu.appendChild(item);
+  }
+}
+
 document.querySelector("#log-file-btn")?.addEventListener("click", () => {
-  void loadLog();
+  const menu = document.querySelector<HTMLElement>("#log-file-menu");
+  if (!menu) return;
+  menu.hidden = !menu.hidden;
+  if (!menu.hidden) void renderLogFileMenu();
+});
+document.addEventListener("click", (event) => {
+  const wrap = document.querySelector<HTMLElement>(".log-file-wrap");
+  const menu = document.querySelector<HTMLElement>("#log-file-menu");
+  if (menu && wrap && !wrap.contains(event.target as Node)) menu.hidden = true;
 });
 for (const chip of document.querySelectorAll<HTMLButtonElement>("[data-log-filter]")) {
   chip.addEventListener("click", () => {
@@ -1877,6 +1926,9 @@ async function openLauncherVersions() {
 document.querySelector("#home-check-update")?.addEventListener("click", () => {
   void openLauncherVersions();
 });
+document.querySelector("#home-version")?.addEventListener("click", () => {
+  void openLauncherVersions();
+});
 document.querySelector("#lv-close")?.addEventListener("click", closeLauncherVersions);
 document.querySelector("#lv-cancel")?.addEventListener("click", closeLauncherVersions);
 document.querySelector("#launcher-versions-modal")?.addEventListener("click", (event) => {
@@ -1885,24 +1937,21 @@ document.querySelector("#launcher-versions-modal")?.addEventListener("click", (e
 document.querySelector<HTMLInputElement>("#lv-search")?.addEventListener("input", (event) => {
   renderLauncherList((event.currentTarget as HTMLInputElement).value);
 });
-document.querySelector("#lv-download")?.addEventListener("click", async () => {
+async function downloadLauncherUpdate(assetUrl: string, assetName: string) {
   if (installing) return;
-  const release = launcherReleases[launcherSelected];
-  if (!release || release.is_current || !release.asset_url) return;
-  closeLauncherVersions();
   setInstalling(true);
   setText(document.querySelector("#dl-title"), "Обновление лаунчера");
   bottomError = "";
   try {
     const downloaded = await invoke<string>("download_launcher_update", {
-      assetUrl: release.asset_url,
-      assetName: release.asset_name,
+      assetUrl,
+      assetName,
     });
     if (!downloaded) {
       setBottomSub("Лаунчер актуален");
       return;
     }
-    setBottomSub("Новый лаунчер в Загрузках");
+    setBottomSub("Обновление установлено");
     window.setTimeout(() => {
       void invoke("force_close_app").catch(() => undefined);
     }, 1500);
@@ -1910,6 +1959,53 @@ document.querySelector("#lv-download")?.addEventListener("click", async () => {
     setBottomSub(`Обновление недоступно: ${String(e).slice(0, 60)}`, true);
   } finally {
     setInstalling(false);
+  }
+}
+
+document.querySelector("#lv-download")?.addEventListener("click", async () => {
+  const release = launcherReleases[launcherSelected];
+  if (!release || release.is_current || !release.asset_url) return;
+  closeLauncherVersions();
+  await downloadLauncherUpdate(release.asset_url, release.asset_name);
+});
+
+interface PendingLauncherUpdate {
+  latest: string;
+  asset_url: string;
+  asset_name: string;
+}
+
+let pendingLauncherUpdate: PendingLauncherUpdate | null = null;
+
+async function checkLauncherUpdateOnBoot() {
+  try {
+    const check = await invoke<PendingLauncherUpdate & { available: boolean }>("check_launcher_update");
+    if (!check.available) return;
+    pendingLauncherUpdate = check;
+    setText(
+      document.querySelector("#update-modal-text"),
+      `Доступна новая версия лаунчера ${check.latest}. Скачать и заменить текущий exe?`,
+    );
+    const modal = document.querySelector<HTMLElement>("#update-modal");
+    if (modal) modal.hidden = false;
+  } catch {
+    pendingLauncherUpdate = null;
+  }
+}
+
+document.querySelector("#update-later")?.addEventListener("click", () => {
+  const modal = document.querySelector<HTMLElement>("#update-modal");
+  if (modal) modal.hidden = true;
+});
+document.querySelector("#update-now")?.addEventListener("click", async () => {
+  const modal = document.querySelector<HTMLElement>("#update-modal");
+  if (modal) modal.hidden = true;
+  if (!pendingLauncherUpdate) return;
+  await downloadLauncherUpdate(pendingLauncherUpdate.asset_url, pendingLauncherUpdate.asset_name);
+});
+document.querySelector("#update-modal")?.addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) {
+    (event.currentTarget as HTMLElement).hidden = true;
   }
 });
 
@@ -2199,6 +2295,7 @@ async function boot() {
   if (info) {
     instanceDir = info.instance_dir;
     setText(document.querySelector("#set-instance-path"), info.instance_dir);
+    if (info.version) setText(document.querySelector("#home-version"), `v${info.version}`);
   }
 
   const accountsPromise = renderAccounts();
@@ -2225,6 +2322,7 @@ async function boot() {
   await Promise.allSettled([accountsPromise, installPromise]);
   bootReady = true;
   refreshBottom();
+  void checkLauncherUpdateOnBoot();
 
   let ping: ServerStatus | null = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {

@@ -1188,8 +1188,12 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .log-bottom-btn svg { width: 18px; height: 18px; }
 .content-row .row-file { margin-top: 4px; }
 .mem-snaps .snap { top: 50%; transform: translate(-50%, -50%); }
-.mem-snaps .snap.minor { width: 2px; height: 12px; }
-.mem-snaps .snap.major { width: 3px; height: 16px; }
+.mem-snaps { z-index: 1; }
+.mem-snaps.filled { z-index: 1; }
+.mem-snaps .snap.minor { width: 3px; height: 13px; background: #3a3a3a; }
+.mem-snaps .snap.major { width: 5px; height: 20px; background: #3a3a3a; }
+.mem-snaps.filled .snap.minor { background: var(--accent); }
+.mem-snaps.filled .snap.major { background: var(--accent); }
 .launcher-versions-box { width: 740px; max-width: calc(100vw - 48px); padding: 0; overflow: hidden; text-align: left; }
 .lv-body-text { text-align: left; }
 .lv-body-text .lv-line { line-height: 1.5; }
@@ -1239,6 +1243,23 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .inst-progress-card { flex: 1; max-width: none; margin: 0; padding: 18px 20px; min-height: 0; }
 .inst-log { flex: 1; height: auto; min-height: 120px; }
 .inst-progress-foot { justify-content: flex-end; }
+
+.topbar-version {
+  margin-right: auto; padding: 4px 8px; background: transparent; border: none; border-radius: 8px;
+  color: var(--muted2); font-family: inherit; font-size: 12px; font-weight: 650; cursor: pointer;
+  font-variant-numeric: tabular-nums; transition: color .2s var(--m3-std), background-color .2s var(--m3-std);
+}
+.topbar-version:hover { color: var(--accent); background: rgba(255, 255, 255, .06); }
+
+.update-box { width: 360px; text-align: left; }
+.update-box .inst-title { text-align: left; }
+.update-box .clean-text { text-align: left; margin-top: 8px; }
+.update-actions { justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.update-actions .btn { padding: 9px 18px; font-size: 14px; }
+.log-file-wrap { position: relative; flex: none; }
+.log-file-menu { left: auto; right: 0; min-width: 260px; max-height: 320px; overflow-y: auto; }
+.log-file-menu .drop-item { justify-content: space-between; }
+.log-file-menu .lf-size { color: var(--muted2); font-size: 12px; font-weight: 500; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

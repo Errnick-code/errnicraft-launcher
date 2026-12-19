@@ -1,4 +1,5 @@
 export interface AppInfo {
+  version: string;
   instance_dir: string;
 }
 

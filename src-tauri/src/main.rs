@@ -732,16 +732,14 @@ async fn download_launcher_update(
     if !latest.available || latest.asset_url.is_empty() {
         return Ok(String::new());
     }
-    let downloads = std::env::var("USERPROFILE")
-        .map(|home| std::path::PathBuf::from(home).join("Downloads"))
-        .unwrap_or_else(|_| std::path::PathBuf::from("Downloads"));
-    std::fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
+    let update_dir = std::env::temp_dir().join("errnicraft-update");
+    std::fs::create_dir_all(&update_dir).map_err(|e| e.to_string())?;
     let file_name = if latest.asset_name.is_empty() {
-        format!("ERRNICraftLauncher-{}.exe", latest.latest)
+        "errnicraft-launcher.exe".to_string()
     } else {
         latest.asset_name.clone()
     };
-    let dest = downloads.join(&file_name);
+    let dest = update_dir.join(&file_name);
     let client = reqwest::Client::builder()
         .user_agent("ERRNICraftLauncher/0.1.0")
         .timeout(std::time::Duration::from_secs(600))
@@ -776,13 +774,17 @@ async fn download_launcher_update(
     }
     drop(file);
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let script = format!(
-        "timeout /t 3 /nobreak >nul & del /f \"{}\"",
-        current_exe.display()
+    let script_path = std::env::temp_dir().join("errnicraft-update.bat");
+    let script_body = format!(
+        "@echo off\r\nping -n 3 127.0.0.1 >nul\r\n:retry\r\ndel /f \"{current}\" 2>nul\r\nif exist \"{current}\" (ping -n 2 127.0.0.1 >nul & goto retry)\r\nmove /y \"{dest}\" \"{current}\" >nul\r\nrd /s /q \"{update_dir}\"\r\ndel /f \"%~f0\"\r\n",
+        current = current_exe.display(),
+        dest = dest.display(),
+        update_dir = update_dir.display(),
     );
+    std::fs::write(&script_path, script_body).map_err(|e| e.to_string())?;
     use std::os::windows::process::CommandExt;
     std::process::Command::new("cmd")
-        .args(["/C", &script])
+        .args(["/C", &script_path.to_string_lossy().to_string()])
         .creation_flags(0x08000000)
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -794,11 +796,80 @@ async fn repair_version(app: tauri::AppHandle) -> Result<(), String> {
     clientsync::repair_command(app).await
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct LogFileView {
+    name: String,
+    size: u64,
+    modified_unix: u64,
+}
+
 #[tauri::command]
-fn get_log_tail(lines: Option<usize>) -> Vec<String> {
-    let path = sync::instance_dir().join("logs").join("latest.log");
-    let Ok(text) = std::fs::read_to_string(&path) else {
+fn list_log_files() -> Vec<LogFileView> {
+    let logs_dir = sync::instance_dir().join("logs");
+    let Ok(entries) = std::fs::read_dir(&logs_dir) else {
         return Vec::new();
+    };
+    let mut files: Vec<LogFileView> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let lower = name.to_lowercase();
+        if !lower.ends_with(".log") && !lower.ends_with(".log.gz") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let modified_unix = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        files.push(LogFileView {
+            name,
+            size: meta.len(),
+            modified_unix,
+        });
+    }
+    files.sort_by(|a, b| b.modified_unix.cmp(&a.modified_unix));
+    files
+}
+
+#[tauri::command]
+fn get_log_tail(lines: Option<usize>, file: Option<String>) -> Vec<String> {
+    let safe_name = file
+        .as_deref()
+        .and_then(|raw| {
+            std::path::Path::new(raw)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        })
+        .filter(|name| {
+            let lower = name.to_lowercase();
+            lower.ends_with(".log") || lower.ends_with(".log.gz")
+        })
+        .unwrap_or_else(|| "latest.log".to_string());
+    let path = sync::instance_dir().join("logs").join(&safe_name);
+    let text = if safe_name.to_lowercase().ends_with(".gz") {
+        use std::io::Read as _;
+        let Ok(file) = std::fs::File::open(&path) else {
+            return Vec::new();
+        };
+        let mut decoder = flate2::read::GzDecoder::new(file);
+        let mut buf = String::new();
+        if decoder.read_to_string(&mut buf).is_err() {
+            return Vec::new();
+        }
+        buf
+    } else {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        text
     };
     let limit = lines.unwrap_or(200);
     text.lines()
@@ -1050,6 +1121,7 @@ fn main() {
             get_hardware_info,
             move_instance,
             get_log_tail,
+            list_log_files,
             start_log_watcher,
             open_instance_path
         ])

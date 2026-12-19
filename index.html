@@ -37,6 +37,7 @@
 
       <div class="column">
         <header class="topbar">
+          <button class="topbar-version" id="home-version" type="button">v—</button>
           <div class="topbar-right">
             <div class="dl-wrap">
               <button class="win-btn dl-btn" id="download-btn" type="button" aria-label="Загрузка" hidden>
@@ -122,9 +123,12 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
                 <input id="log-search" maxlength="64" autocomplete="off" spellcheck="false" placeholder="Поиск логов" />
               </label>
-              <button class="btn small log-file-btn mono" id="log-file-btn" type="button">latest.log
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-              </button>
+              <div class="log-file-wrap">
+                <button class="btn small log-file-btn mono" id="log-file-btn" type="button"><span id="log-file-name">latest.log</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <div class="dropdown log-file-menu" id="log-file-menu" hidden></div>
+              </div>
             </div>
             <div class="filter-row">
               <button class="chip-btn active" data-log-filter="all" type="button">Все</button>
@@ -455,6 +459,16 @@
               </div>
             </div>
           </div>
+          <div class="modal-overlay" id="update-modal" hidden>
+            <div class="modal-box update-box">
+              <h3 class="inst-title">Доступно обновление</h3>
+              <p class="clean-text" id="update-modal-text">Доступна новая версия лаунчера.</p>
+              <div class="modal-actions update-actions">
+                <button class="btn small" id="update-later" type="button">Позже</button>
+                <button class="btn small primary" id="update-now" type="button">Обновить</button>
+              </div>
+            </div>
+          </div>
           <div class="modal-overlay" id="launcher-versions-modal" hidden>
             <div class="modal-box launcher-versions-box">
               <div class="lv-head">
@@ -477,7 +491,7 @@
                 <div class="lv-right scroll" id="lv-detail"><div class="lv-empty">Выберите версию</div></div>
               </div>
               <div class="lv-foot">
-                <span class="lv-note">Новый exe кладётся в Загрузки, старый удаляется автоматически.</span>
+                <span class="lv-note">Новая версия скачивается во временную папку и заменяет текущий exe на месте.</span>
                 <button class="btn small" id="lv-cancel" type="button">Закрыть</button>
                 <button class="btn small primary" id="lv-download" type="button" disabled>Скачать</button>
               </div>
