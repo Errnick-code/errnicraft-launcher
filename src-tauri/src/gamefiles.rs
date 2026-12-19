@@ -700,7 +700,8 @@ pub fn launch_game(
         .unwrap_or("net.fabricmc.loader.impl.launch.knot.KnotClient")
         .to_string();
 
-    let java = crate::java::find_java(&dir).ok_or("Java не найдена")?;
+    let java = crate::java::find_java25(&dir)
+        .ok_or("Java 25 не найдена — скачайте её в Настройки → Java 25")?;
     let logs_dir = dir.join("logs");
     std::fs::create_dir_all(&logs_dir).map_err(|e| e.to_string())?;
     let log_path = logs_dir.join("latest.log");

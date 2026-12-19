@@ -140,6 +140,32 @@ fn exe_file_version(exe: &PathBuf) -> String {
         .unwrap_or_default()
 }
 
+pub fn is_java25(exe: &PathBuf) -> bool {
+    exe_file_version(exe)
+        .split('.')
+        .next()
+        .map(|major| major == "25")
+        .unwrap_or(false)
+}
+
+pub fn find_java25(instance: &PathBuf) -> Option<PathBuf> {
+    if let Some(selected) = selected_java_path() {
+        if is_java25(&selected) {
+            return Some(selected);
+        }
+    }
+    let _ = instance;
+    for dir in candidate_dirs() {
+        for name in ["javaw.exe", "java.exe"] {
+            let exe = dir.join("bin").join(name);
+            if exe.exists() && is_java25(&exe) {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
 pub fn find_java(instance: &PathBuf) -> Option<PathBuf> {
     if let Some(selected) = selected_java_path() {
         return Some(selected);
@@ -167,7 +193,7 @@ pub async fn ensure_java(app: AppHandle) -> Result<String> {
     if ready.exists() {
         return Ok(ready.to_string_lossy().to_string());
     }
-    if let Some(found) = find_java(&instance) {
+    if let Some(found) = find_java25(&instance) {
         return Ok(found.to_string_lossy().to_string());
     }
 

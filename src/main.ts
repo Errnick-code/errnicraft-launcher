@@ -1949,6 +1949,8 @@ document.querySelector("#play")?.addEventListener("click", async () => {
     void startDownload();
     return;
   }
+  setInstalling(true);
+  setText(document.querySelector("#dl-title"), "Загрузка Java 25");
   try {
     await invoke("launch_game", {
       nickname: activeAccount.name,
@@ -1962,6 +1964,9 @@ document.querySelector("#play")?.addEventListener("click", async () => {
     refreshBottom();
   } catch (e: unknown) {
     setBottomSub(String(e).slice(0, 90), true);
+  } finally {
+    setInstalling(false);
+    refreshBottom();
   }
 });
 

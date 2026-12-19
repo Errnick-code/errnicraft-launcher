@@ -939,7 +939,12 @@ async fn clientsync_install(
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, nickname: String, uuid: String, ram_mb: u32, java_args: Option<String>, server: String) -> Result<u32, String> {
+async fn launch_game(app: tauri::AppHandle, nickname: String, uuid: String, ram_mb: u32, java_args: Option<String>, server: String) -> Result<u32, String> {
+    if java::find_java25(&sync::instance_dir()).is_none() {
+        java::ensure_java(app.clone())
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+    }
     gamefiles::launch_game(app, nickname, uuid, ram_mb, java_args.unwrap_or_default(), server)
 }
 
