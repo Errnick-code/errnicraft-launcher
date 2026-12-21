@@ -1211,11 +1211,12 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .lv-search { flex: none; }
 .lv-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; }
 .lv-row {
-  appearance: none; display: flex; align-items: center; gap: 10px; width: 100%;
+  appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; flex: none;
   background: transparent; border: 1px solid transparent; color: var(--text);
   border-radius: 11px; padding: 9px 10px; cursor: pointer; font-family: inherit; text-align: left;
   transition: background .18s var(--m3-std), border-color .18s var(--m3-std);
 }
+.lv-row:active { transform: none; }
 .lv-row:hover { background: rgba(255, 255, 255, .06); }
 .lv-row.selected { background: var(--accent-soft); border-color: rgba(255, 180, 46, .35); }
 .lv-dot {

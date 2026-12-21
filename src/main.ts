@@ -103,7 +103,7 @@ for (const btn of railBtns) {
 
 document.addEventListener("pointerdown", (event) => {
   const target = (event.target as Element).closest?.("button") as HTMLButtonElement | null;
-  if (!target || target.disabled || target.classList.contains("no-ripple")) return;
+  if (!target || target.disabled || target.classList.contains("no-ripple") || target.classList.contains("lv-row")) return;
   const rect = target.getBoundingClientRect();
   const diameter = Math.max(rect.width, rect.height) * 2;
   const ink = document.createElement("span");
@@ -1883,7 +1883,7 @@ function renderLauncherList(filter = "") {
       badge.textContent = "Beta";
       row.appendChild(badge);
     }
-    row.addEventListener("click", () => {
+    row.addEventListener("pointerdown", () => {
       launcherSelected = index;
       renderLauncherList(document.querySelector<HTMLInputElement>("#lv-search")?.value ?? "");
       renderLauncherDetail();
