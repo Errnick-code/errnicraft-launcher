@@ -1016,7 +1016,10 @@ async fn launch_game(app: tauri::AppHandle, nickname: String, uuid: String, ram_
             .await
             .map_err(|e| format!("{e:#}"))?;
     }
-    gamefiles::launch_game(app, nickname, uuid, ram_mb, java_args.unwrap_or_default(), server)
+    let access_token = accounts::mc_token_for_launch(&nickname, &uuid)
+        .await
+        .map_err(|e| format!("Сессия Microsoft протухла, войдите заново в разделе Аккаунт: {e:#}"))?;
+    gamefiles::launch_game(app, nickname, uuid, ram_mb, java_args.unwrap_or_default(), server, access_token)
 }
 
 #[tauri::command]

@@ -19,6 +19,10 @@ pub struct Account {
     pub uuid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mc_token: Option<String>,
+    #[serde(default)]
+    pub mc_token_expires_at: i64,
     pub active: bool,
     #[serde(default)]
     pub pinned: bool,
@@ -125,6 +129,8 @@ pub fn add_offline(name: &str) -> Result<AccountView> {
         kind: "offline".to_string(),
         uuid: uuid.clone(),
         refresh_token: None,
+        mc_token: None,
+        mc_token_expires_at: 0,
         active: first,
         pinned: false,
     };
@@ -504,7 +510,7 @@ async fn xsts_authorize(
     }
 }
 
-async fn minecraft_profile(uhs: &str, xsts: &str) -> Result<(String, String)> {
+async fn minecraft_profile(uhs: &str, xsts: &str) -> Result<(String, String, String, u64)> {
     let client = client()?;
     let login = client
         .post("https://api.minecraftservices.com/launcher/login")
@@ -523,6 +529,7 @@ async fn minecraft_profile(uhs: &str, xsts: &str) -> Result<(String, String)> {
         .as_str()
         .context("Нет токена Minecraft")?
         .to_string();
+    let mc_expires_in = login["expires_in"].as_u64().unwrap_or(3600);
     let profile = client
         .get("https://api.minecraftservices.com/minecraft/profile")
         .bearer_auth(&mc_access)
@@ -545,7 +552,7 @@ async fn minecraft_profile(uhs: &str, xsts: &str) -> Result<(String, String)> {
     } else {
         raw_id.to_string()
     };
-    Ok((name, uuid))
+    Ok((name, uuid, mc_access, mc_expires_in))
 }
 
 pub async fn microsoft_login(app: AppHandle) -> Result<AccountView> {
@@ -602,7 +609,7 @@ pub async fn microsoft_login(app: AppHandle) -> Result<AccountView> {
         sisu_authorize(&session_id, &oauth.access_token, &device.token, &key, date2).await?;
     let _ = date3;
     let (xsts, uhs) = xsts_authorize(&authorize, &device.token, &key, now_unix()).await?;
-    let (name, uuid) = minecraft_profile(&uhs, &xsts).await?;
+    let (name, uuid, mc_token, mc_expires_in) = minecraft_profile(&uhs, &xsts).await?;
 
     let mut accounts = load();
     for account in &mut accounts {
@@ -615,6 +622,8 @@ pub async fn microsoft_login(app: AppHandle) -> Result<AccountView> {
         kind: "microsoft".to_string(),
         uuid,
         refresh_token: Some(oauth.refresh_token),
+        mc_token: Some(mc_token),
+        mc_token_expires_at: now_unix() + mc_expires_in as i64,
         active: true,
         pinned: false,
     };
@@ -627,4 +636,95 @@ pub async fn microsoft_login(app: AppHandle) -> Result<AccountView> {
     }
     save(&accounts)?;
     Ok(view(&account))
+}
+
+async fn oauth_refresh(refresh_token: &str) -> Result<OAuthToken> {
+    let client = client()?;
+    let resp = client
+        .post("https://login.live.com/oauth20_token.srf")
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", MS_CLIENT_ID),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("scope", REQUESTED_SCOPE),
+        ])
+        .send()
+        .await
+        .context("Нет связи с Microsoft")?;
+    resp.error_for_status()
+        .context("Microsoft отклонил обновление сессии")?
+        .json::<OAuthToken>()
+        .await
+        .context("Токен Microsoft не разобран")
+}
+
+async fn refresh_mc_token(account: &mut Account) -> Result<String> {
+    let refresh = account
+        .refresh_token
+        .clone()
+        .context("Нет сессии Microsoft, войдите заново в разделе Аккаунт")?;
+    let oauth = oauth_refresh(&refresh).await?;
+    account.refresh_token = Some(oauth.refresh_token.clone());
+    let key = generate_key()?;
+    let (device, date1) = device_token(&key, now_unix()).await?;
+    let verifier = rand_hex(64);
+    let digest = Sha256::digest(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(digest);
+    let (session_id, _auth_url, date2) =
+        sisu_authenticate(&device.token, &challenge, &key, date1).await?;
+    let (authorize, _date3) =
+        sisu_authorize(&session_id, &oauth.access_token, &device.token, &key, date2).await?;
+    let (xsts, uhs) = xsts_authorize(&authorize, &device.token, &key, now_unix()).await?;
+    let (name, uuid, mc_token, mc_expires_in) = minecraft_profile(&uhs, &xsts).await?;
+    account.name = name;
+    account.uuid = uuid;
+    account.mc_token = Some(mc_token.clone());
+    account.mc_token_expires_at = now_unix() + mc_expires_in as i64;
+    Ok(mc_token)
+}
+
+pub async fn mc_token_for_launch(nickname: &str, uuid: &str) -> Result<String> {
+    let mut accounts = load();
+    let Some(account) = accounts
+        .iter_mut()
+        .find(|a| a.kind == "microsoft" && (a.uuid == uuid || a.name == nickname))
+    else {
+        return Ok("0".to_string());
+    };
+    let now = now_unix();
+    if let Some(token) = &account.mc_token {
+        if account.mc_token_expires_at > now + 60 {
+            return Ok(token.clone());
+        }
+    }
+    let token = refresh_mc_token(account).await?;
+    save(&accounts)?;
+    Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_real_account_token() {
+        if std::env::var("ERRNICRAFT_TEST_REFRESH").ok().as_deref() != Some("1") {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let accounts = load();
+            let Some(ms) = accounts.iter().find(|a| a.kind == "microsoft") else {
+                panic!("нет microsoft-аккаунта в accounts.json");
+            };
+            let (name, uuid) = (ms.name.clone(), ms.uuid.clone());
+            let token = mc_token_for_launch(&name, &uuid).await.expect("refresh failed");
+            assert!(token.len() > 20, "token too short");
+            eprintln!("refreshed mc token for {name}, len={}", token.len());
+        });
+    }
 }

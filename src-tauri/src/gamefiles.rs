@@ -623,6 +623,7 @@ pub fn launch_game(
     ram_mb: u32,
     java_args: String,
     server: String,
+    access_token: String,
 ) -> Result<u32, String> {
     let dir = crate::sync::instance_dir();
     let (installed, _pack, mc_opt, loader_opt, _api) = crate::sync::install_state(&dir);
@@ -684,7 +685,7 @@ pub fn launch_game(
         version_json["assetIndex"]["id"].as_str().unwrap_or(&mc).to_string(),
     );
     vars.insert("auth_uuid".into(), undashed.clone());
-    vars.insert("auth_access_token".into(), "0".to_string());
+    vars.insert("auth_access_token".into(), access_token);
     vars.insert("clientid".into(), "00000000402b5328".to_string());
     vars.insert("auth_xuid".into(), "0".to_string());
     vars.insert("user_type".into(), "legacy".to_string());
