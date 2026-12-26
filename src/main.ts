@@ -1766,6 +1766,7 @@ interface LauncherRelease {
   body: string;
   asset_url: string;
   asset_name: string;
+  asset_digest: string;
   is_current: boolean;
 }
 
@@ -1937,7 +1938,7 @@ document.querySelector("#launcher-versions-modal")?.addEventListener("click", (e
 document.querySelector<HTMLInputElement>("#lv-search")?.addEventListener("input", (event) => {
   renderLauncherList((event.currentTarget as HTMLInputElement).value);
 });
-async function downloadLauncherUpdate(assetUrl: string, assetName: string) {
+async function downloadLauncherUpdate(assetUrl: string, assetName: string, assetDigest: string) {
   if (installing) return;
   setInstalling(true);
   setText(document.querySelector("#dl-title"), "Обновление лаунчера");
@@ -1946,6 +1947,7 @@ async function downloadLauncherUpdate(assetUrl: string, assetName: string) {
     const downloaded = await invoke<string>("download_launcher_update", {
       assetUrl,
       assetName,
+      assetDigest,
     });
     if (!downloaded) {
       setBottomSub("Лаунчер актуален");
@@ -1966,13 +1968,14 @@ document.querySelector("#lv-download")?.addEventListener("click", async () => {
   const release = launcherReleases[launcherSelected];
   if (!release || release.is_current || !release.asset_url) return;
   closeLauncherVersions();
-  await downloadLauncherUpdate(release.asset_url, release.asset_name);
+  await downloadLauncherUpdate(release.asset_url, release.asset_name, release.asset_digest);
 });
 
 interface PendingLauncherUpdate {
   latest: string;
   asset_url: string;
   asset_name: string;
+  asset_digest: string;
 }
 
 let pendingLauncherUpdate: PendingLauncherUpdate | null = null;
@@ -2001,7 +2004,7 @@ document.querySelector("#update-now")?.addEventListener("click", async () => {
   const modal = document.querySelector<HTMLElement>("#update-modal");
   if (modal) modal.hidden = true;
   if (!pendingLauncherUpdate) return;
-  await downloadLauncherUpdate(pendingLauncherUpdate.asset_url, pendingLauncherUpdate.asset_name);
+  await downloadLauncherUpdate(pendingLauncherUpdate.asset_url, pendingLauncherUpdate.asset_name, pendingLauncherUpdate.asset_digest);
 });
 document.querySelector("#update-modal")?.addEventListener("click", (event) => {
   if (event.target === event.currentTarget) {

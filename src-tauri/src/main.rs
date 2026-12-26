@@ -590,6 +590,15 @@ struct LauncherUpdate {
     latest: String,
     asset_url: String,
     asset_name: String,
+    asset_digest: String,
+}
+
+fn asset_digest_of(asset: &serde_json::Value) -> String {
+    asset["digest"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("sha256:")
+        .to_string()
 }
 
 async fn fetch_launcher_latest() -> Result<LauncherUpdate, String> {
@@ -610,7 +619,7 @@ async fn fetch_launcher_latest() -> Result<LauncherUpdate, String> {
         .await
         .map_err(|e| e.to_string())?;
     let tag = value["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-    let (asset_url, asset_name) = value["assets"]
+    let (asset_url, asset_name, asset_digest) = value["assets"]
         .as_array()
         .and_then(|assets| {
             assets.iter().find(|asset| {
@@ -624,6 +633,7 @@ async fn fetch_launcher_latest() -> Result<LauncherUpdate, String> {
             (
                 asset["browser_download_url"].as_str().unwrap_or("").to_string(),
                 asset["name"].as_str().unwrap_or("").to_string(),
+                asset_digest_of(asset),
             )
         })
         .unwrap_or_default();
@@ -633,6 +643,7 @@ async fn fetch_launcher_latest() -> Result<LauncherUpdate, String> {
         latest: tag,
         asset_url,
         asset_name,
+        asset_digest,
     })
 }
 
@@ -649,6 +660,7 @@ struct LauncherRelease {
     body: String,
     asset_url: String,
     asset_name: String,
+    asset_digest: String,
     is_current: bool,
 }
 
@@ -680,7 +692,7 @@ async fn list_launcher_releases() -> Result<Vec<LauncherRelease>, String> {
             if tag.is_empty() {
                 continue;
             }
-            let (asset_url, asset_name) = item["assets"]
+            let (asset_url, asset_name, asset_digest) = item["assets"]
                 .as_array()
                 .and_then(|assets| {
                     assets.iter().find(|asset| {
@@ -694,6 +706,7 @@ async fn list_launcher_releases() -> Result<Vec<LauncherRelease>, String> {
                     (
                         asset["browser_download_url"].as_str().unwrap_or("").to_string(),
                         asset["name"].as_str().unwrap_or("").to_string(),
+                        asset_digest_of(asset),
                     )
                 })
                 .unwrap_or_default();
@@ -705,6 +718,7 @@ async fn list_launcher_releases() -> Result<Vec<LauncherRelease>, String> {
                 body: item["body"].as_str().unwrap_or("").to_string(),
                 asset_url,
                 asset_name,
+                asset_digest,
             });
         }
     }
@@ -716,6 +730,7 @@ async fn download_launcher_update(
     app: tauri::AppHandle,
     asset_url: Option<String>,
     asset_name: Option<String>,
+    asset_digest: Option<String>,
 ) -> Result<String, String> {
     use futures::StreamExt;
     use std::io::Write as _;
@@ -726,6 +741,7 @@ async fn download_launcher_update(
             latest: String::new(),
             asset_url: url,
             asset_name: name,
+            asset_digest: asset_digest.unwrap_or_default(),
         },
         _ => fetch_launcher_latest().await?,
     };
@@ -773,6 +789,25 @@ async fn download_launcher_update(
         );
     }
     drop(file);
+    if !latest.asset_digest.trim().is_empty() {
+        use sha2::{Digest, Sha256};
+        use std::io::Read as _;
+        let mut hasher = Sha256::new();
+        let mut downloaded_file = std::fs::File::open(&dest).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = downloaded_file.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let actual = hex::encode(hasher.finalize());
+        if !actual.eq_ignore_ascii_case(latest.asset_digest.trim()) {
+            let _ = std::fs::remove_file(&dest);
+            return Err("Хэш скачанного обновления не совпал с GitHub — замена отменена".to_string());
+        }
+    }
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let script_path = std::env::temp_dir().join("errnicraft-update.bat");
     let script_body = format!(

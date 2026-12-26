@@ -47,13 +47,136 @@ pub fn accounts_path() -> PathBuf {
     crate::sync::base_dir().join("accounts.json")
 }
 
+#[repr(C)]
+struct DataBlob {
+    cb_data: u32,
+    pb_data: *mut u8,
+}
+
+#[link(name = "crypt32")]
+extern "system" {
+    fn CryptProtectData(
+        data_in: *const DataBlob,
+        data_descr: *const u16,
+        optional_entropy: *const DataBlob,
+        reserved: *mut std::ffi::c_void,
+        prompt_struct: *mut std::ffi::c_void,
+        flags: u32,
+        data_out: *mut DataBlob,
+    ) -> i32;
+    fn CryptUnprotectData(
+        data_in: *const DataBlob,
+        data_descr: *mut *mut u16,
+        optional_entropy: *const DataBlob,
+        reserved: *mut std::ffi::c_void,
+        prompt_struct: *mut std::ffi::c_void,
+        flags: u32,
+        data_out: *mut DataBlob,
+    ) -> i32;
+}
+
+fn dpapi_encrypt(data: &[u8]) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+    let input = DataBlob {
+        cb_data: data.len() as u32,
+        pb_data: data.as_ptr() as *mut u8,
+    };
+    let mut output = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let out = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pb_data as *mut _);
+    }
+    Some(out)
+}
+
+fn dpapi_decrypt(data: &[u8]) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+    let input = DataBlob {
+        cb_data: data.len() as u32,
+        pb_data: data.as_ptr() as *mut u8,
+    };
+    let mut output = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let out = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pb_data as *mut _);
+    }
+    Some(out)
+}
+
+fn protect_token(value: &str) -> String {
+    if value.starts_with("dpapi:") {
+        return value.to_string();
+    }
+    match dpapi_encrypt(value.as_bytes()) {
+        Some(encrypted) => format!("dpapi:{}", STANDARD.encode(encrypted)),
+        None => value.to_string(),
+    }
+}
+
+fn unprotect_token(value: &str) -> Option<String> {
+    match value.strip_prefix("dpapi:") {
+        Some(rest) => {
+            let raw = STANDARD.decode(rest).ok()?;
+            let decrypted = dpapi_decrypt(&raw)?;
+            String::from_utf8(decrypted).ok()
+        }
+        None => Some(value.to_string()),
+    }
+}
+
 fn load() -> Vec<Account> {
     let path = accounts_path();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
     match serde_json::from_str::<AccountsFile>(&text) {
-        Ok(file) => file.accounts,
+        Ok(mut file) => {
+            for account in &mut file.accounts {
+                if let Some(token) = &account.refresh_token {
+                    account.refresh_token = unprotect_token(token);
+                }
+                if let Some(token) = &account.mc_token {
+                    account.mc_token = unprotect_token(token);
+                }
+            }
+            file.accounts
+        }
         Err(_) => Vec::new(),
     }
 }
@@ -63,9 +186,16 @@ fn save(accounts: &[Account]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = AccountsFile {
-        accounts: accounts.to_vec(),
-    };
+    let mut stored: Vec<Account> = accounts.to_vec();
+    for account in &mut stored {
+        if let Some(token) = &account.refresh_token {
+            account.refresh_token = Some(protect_token(token));
+        }
+        if let Some(token) = &account.mc_token {
+            account.mc_token = Some(protect_token(token));
+        }
+    }
+    let file = AccountsFile { accounts: stored };
     let text = serde_json::to_string_pretty(&file)?;
     std::fs::write(&path, text)?;
     Ok(())
