@@ -30,35 +30,142 @@ const railInd = document.querySelector<HTMLElement>("#rail-ind");
 const railBtns = [...document.querySelectorAll<HTMLButtonElement>(".rail-btn[data-page]")];
 const pages = [...document.querySelectorAll<HTMLElement>(".page[data-page]")];
 
-let lastRailIndex = Math.max(0, railBtns.findIndex((b) => b.classList.contains("active")));
+let indY = 0;
+let indH = 0;
+let indAnim: Animation | null = null;
 
 function moveIndicator(btn: HTMLButtonElement) {
   if (!rail || !railInd) return;
-  const railBox = rail.getBoundingClientRect();
-  const btnBox = btn.getBoundingClientRect();
-  const targetY = btnBox.top - railBox.top;
-  const index = railBtns.indexOf(btn);
-  const distance = Math.abs(index - lastRailIndex);
-  lastRailIndex = index;
-  if (distance > 1 && railInd.style.opacity === "1") {
-    railInd.style.transition = "none";
-    railInd.style.transform = `translateY(${targetY}px)`;
-    void railInd.offsetHeight;
-    railInd.style.transition = "";
-    railInd.classList.remove("ind-pop");
-    void railInd.offsetHeight;
-    railInd.classList.add("ind-pop");
-    window.setTimeout(() => railInd.classList.remove("ind-pop"), 340);
-  } else {
-    railInd.classList.remove("ind-pop");
-    railInd.style.transform = `translateY(${targetY}px)`;
-  }
+  const railRect = rail.getBoundingClientRect();
+  const rect = btn.getBoundingClientRect();
+  if (!rect.height) return;
+  const y = rect.top - railRect.top - rail.clientTop;
+  const h = rect.height;
   railInd.style.opacity = "1";
+  if (!indH || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (indAnim) {
+      indAnim.cancel();
+      indAnim = null;
+    }
+    railInd.style.transform = `translateY(${y}px)`;
+    railInd.style.height = `${h}px`;
+    indY = y;
+    indH = h;
+    return;
+  }
+  if (y === indY && h === indH) return;
+  const currentRect = railInd.getBoundingClientRect();
+  const fromY = currentRect.top - railRect.top - rail.clientTop;
+  const fromH = currentRect.height;
+  const top = Math.min(fromY, y);
+  const bottom = Math.max(fromY + fromH, y + h);
+  if (railInd.animate) {
+    if (indAnim) {
+      try {
+        indAnim.cancel();
+      } catch {}
+    }
+    indAnim = railInd.animate(
+      [
+        {
+          transform: `translateY(${fromY}px) scaleY(1)`,
+          height: `${fromH}px`,
+          borderRadius: "14px",
+        },
+        {
+          transform: `translateY(${top}px) scaleY(${Math.max(0.72, h / (bottom - top))})`,
+          height: `${bottom - top}px`,
+          borderRadius: "999px",
+          offset: 0.42,
+        },
+        {
+          transform: `translateY(${y}px) scaleY(1.06)`,
+          height: `${h}px`,
+          borderRadius: "14px",
+          offset: 0.76,
+        },
+        {
+          transform: `translateY(${y}px) scaleY(1)`,
+          height: `${h}px`,
+          borderRadius: "14px",
+        },
+      ],
+      { duration: 460, easing: "cubic-bezier(.22,.61,.36,1)", fill: "both" },
+    );
+    const anim = indAnim;
+    anim.onfinish = () => {
+      railInd.style.transform = `translateY(${y}px) scaleY(1)`;
+      railInd.style.height = `${h}px`;
+      try {
+        anim.cancel();
+      } catch {}
+      if (indAnim === anim) indAnim = null;
+    };
+  } else {
+    railInd.style.transform = `translateY(${y}px) scaleY(1)`;
+    railInd.style.height = `${h}px`;
+  }
+  indY = y;
+  indH = h;
 }
 
+// Hold and drag along the rail: bubble grows slightly, tabs switch as it passes.
+let railDragging = false;
+let railDragIndex = -1;
+
+for (const btn of railBtns) {
+  btn.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    railDragging = true;
+    railDragIndex = railBtns.indexOf(btn);
+    railInd?.animate(
+      [{ transform: `translateY(${indY}px) scaleY(1)` }, { transform: `translateY(${indY}px) scaleY(1.18)` }],
+      { duration: 160, easing: "cubic-bezier(.22,.61,.36,1)", fill: "forwards" },
+    );
+    const page = btn.dataset.page;
+    if (page) showPage(page);
+  });
+}
+
+document.addEventListener("pointermove", (event) => {
+  if (!railDragging || !rail) return;
+  const railRect = rail.getBoundingClientRect();
+  const cursorY = event.clientY - railRect.top;
+  let nearest = -1;
+  let nearestDist = Infinity;
+  railBtns.forEach((b, i) => {
+    const r = b.getBoundingClientRect();
+    const c = r.top - railRect.top + r.height / 2;
+    const d = Math.abs(c - cursorY);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = i;
+    }
+  });
+  if (nearest >= 0 && nearest !== railDragIndex) {
+    railDragIndex = nearest;
+    const page = railBtns[nearest]?.dataset.page;
+    if (page) showPage(page);
+  }
+});
+
+function endRailDrag() {
+  if (!railDragging) return;
+  railDragging = false;
+  const btn = railBtns[railDragIndex] ?? railBtns.find((b) => b.classList.contains("active"));
+  if (btn) moveIndicator(btn);
+}
+
+document.addEventListener("pointerup", endRailDrag);
+document.addEventListener("pointercancel", endRailDrag);
+window.addEventListener("blur", endRailDrag);
+
 let lastPageIndex = Math.max(0, railBtns.findIndex((b) => b.classList.contains("active")));
+let bottomGlassTimer = 0;
+let bottomGlassAnim = 0;
 
 function showPage(name: string) {
+  if (document.querySelector(`.page[data-page="${name}"]`)?.classList.contains("active")) return;
   const btn = railBtns.find((b) => b.dataset.page === name);
   if (!btn) return;
   const pageIndex = railBtns.indexOf(btn);
@@ -76,7 +183,25 @@ function showPage(name: string) {
   }
   for (const b of railBtns) b.classList.toggle("active", b === btn);
   moveIndicator(btn);
+
+  const wasInstActive = document.body.classList.contains("inst-active");
   document.body.classList.toggle("inst-active", name === "installer");
+  if (wasInstActive !== (name === "installer")) {
+    const bar = document.querySelector<HTMLElement>(".bottombar");
+    const from = name === "installer" ? "-92px" : "92px";
+    bar?.querySelectorAll<HTMLElement>(":scope > *").forEach((el) => {
+      el.animate([{ transform: `translateY(${from})` }, { transform: "translateY(0px)" }], {
+        duration: 180,
+        easing: "cubic-bezier(.2, 0, 0, 1)",
+      });
+    });
+  }
+  trackBottomGlass();
+  window.clearTimeout(bottomGlassTimer);
+  bottomGlassTimer = window.setTimeout(() => {
+    applyLiquidGlassToBottomBar();
+    applyGlassLayers();
+  }, 420);
   if (name === "installer") {
     maybeAutoConnect();
     refreshInstallerDiff();
@@ -119,6 +244,325 @@ document.addEventListener("pointerdown", (event) => {
     if (!target.querySelector(".ripple-ink")) target.classList.remove("has-ripple");
   }, 560);
 });
+
+function liquidGlassMap(height: number, width: number, radius: number, depth: number): string {
+  return (
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(`<svg height="${height}" width="${width}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
+    <style>
+        .mix { mix-blend-mode: screen; }
+    </style>
+    <defs>
+        <linearGradient id="Y" x1="0" x2="0" y1="${Math.ceil((radius / height) * 15)}%" y2="${Math.floor(100 - (radius / height) * 15)}%">
+            <stop offset="0%" stop-color="#0F0" />
+            <stop offset="100%" stop-color="#000" />
+        </linearGradient>
+        <linearGradient id="X" x1="${Math.ceil((radius / width) * 15)}%" x2="${Math.floor(100 - (radius / width) * 15)}%" y1="0" y2="0">
+            <stop offset="0%" stop-color="#F00" />
+            <stop offset="100%" stop-color="#000" />
+        </linearGradient>
+    </defs>
+    <rect x="0" y="0" height="${height}" width="${width}" fill="#808080" />
+    <g filter="blur(2px)">
+      <rect x="0" y="0" height="${height}" width="${width}" fill="#000080" />
+      <rect x="0" y="0" height="${height}" width="${width}" fill="url(#Y)" class="mix" />
+      <rect x="0" y="0" height="${height}" width="${width}" fill="url(#X)" class="mix" />
+      <rect x="${depth}" y="${depth}" height="${height - 2 * depth}" width="${width - 2 * depth}" fill="#808080" rx="${radius}" ry="${radius}" filter="blur(${depth}px)" />
+    </g>
+</svg>`)
+  );
+}
+
+function liquidGlassFilter(height: number, width: number, radius: number, depth: number, strength: number, chromaticAberration: number): string {
+  return (
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(`<svg height="${height}" width="${width}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+        <filter id="displace" color-interpolation-filters="sRGB">
+            <feImage x="0" y="0" height="${height}" width="${width}" href="${liquidGlassMap(height, width, radius, depth)}" result="displacementMap" />
+            <feDisplacementMap transform-origin="center" in="SourceGraphic" in2="displacementMap" scale="${strength + chromaticAberration * 2}" xChannelSelector="R" yChannelSelector="G" />
+            <feColorMatrix type="matrix" values="1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0" result="displacedR" />
+            <feDisplacementMap in="SourceGraphic" in2="displacementMap" scale="${strength + chromaticAberration}" xChannelSelector="R" yChannelSelector="G" />
+            <feColorMatrix type="matrix" values="0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0" result="displacedG" />
+            <feDisplacementMap in="SourceGraphic" in2="displacementMap" scale="${strength}" xChannelSelector="R" yChannelSelector="G" />
+            <feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0" result="displacedB" />
+              <feBlend in="displacedR" in2="displacedG" mode="screen"/>
+              <feBlend in2="displacedB" mode="screen"/>
+        </filter>
+    </defs>
+</svg>`) +
+    "#displace"
+  );
+}
+
+function applyLiquidGlassToHomeTiles(force = false) {
+  const tiles = [...document.querySelectorAll<HTMLElement>(".home-action")];
+  const homePage = document.querySelector(".page[data-page='home']");
+  if (!homePage) return;
+  tiles.forEach((tile, index) => {
+    const rect = tile.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    const key = `${width}x${height}`;
+    if (!force && tile.dataset.lgKey === key) return;
+    tile.dataset.lgKey = key;
+    const radius = 20;
+    const depth = 3;
+    const strength = 15;
+    const chromaticAberration = 1;
+    const map = liquidGlassMap(height, width, radius, depth);
+    const filterId = `lg-d-${index}`;
+    document.getElementById(filterId)?.closest("svg")?.remove();
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "0");
+    svg.setAttribute("height", "0");
+    svg.style.position = "absolute";
+    svg.innerHTML = `<defs><filter id="${filterId}" color-interpolation-filters="sRGB" x="-12%" y="-12%" width="124%" height="124%">
+      <feImage x="-8" y="-8" width="${width + 16}" height="${height + 16}" href="${map}" result="m" preserveAspectRatio="none"/>
+      <feDisplacementMap in="SourceGraphic" in2="m" scale="${strength + chromaticAberration * 2}" xChannelSelector="R" yChannelSelector="G" result="dR"/>
+      <feColorMatrix in="dR" type="matrix" values="1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0" result="r"/>
+      <feDisplacementMap in="SourceGraphic" in2="m" scale="${strength + chromaticAberration}" xChannelSelector="R" yChannelSelector="G" result="dG"/>
+      <feColorMatrix in="dG" type="matrix" values="0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0" result="g"/>
+      <feDisplacementMap in="SourceGraphic" in2="m" scale="${strength}" xChannelSelector="R" yChannelSelector="G" result="dB"/>
+      <feColorMatrix in="dB" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0" result="b"/>
+      <feBlend in="r" in2="g" mode="screen" result="rg"/>
+      <feBlend in="rg" in2="b" mode="screen"/>
+    </filter></defs>`;
+    homePage.prepend(svg);
+    const photo = tile.querySelector<HTMLElement>(".tile-photo");
+    if (!photo) return;
+    photo.style.filter = "none";
+    photo.style.backdropFilter = "none";
+    (photo.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = "none";
+  });
+}
+
+function liquidGlassFilterDataUrl(height: number, width: number, radius: number, depth: number, strength: number, chromaticAberration: number): string {
+  return (
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(`<svg height="${height}" width="${width}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+        <filter id="displace" color-interpolation-filters="sRGB">
+            <feImage x="0" y="0" height="${height}" width="${width}" href="${liquidGlassMap(height, width, radius, depth)}" result="displacementMap" />
+            <feDisplacementMap transform-origin="center" in="SourceGraphic" in2="displacementMap" scale="${strength + chromaticAberration * 2}" xChannelSelector="R" yChannelSelector="G" />
+            <feColorMatrix type="matrix" values="1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0" result="displacedR" />
+            <feDisplacementMap in="SourceGraphic" in2="displacementMap" scale="${strength + chromaticAberration}" xChannelSelector="R" yChannelSelector="G" />
+            <feColorMatrix type="matrix" values="0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0" result="displacedG" />
+            <feDisplacementMap in="SourceGraphic" in2="displacementMap" scale="${strength}" xChannelSelector="R" yChannelSelector="G" />
+            <feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0" result="displacedB" />
+              <feBlend in="displacedR" in2="displacedG" mode="screen"/>
+              <feBlend in2="displacedB" mode="screen"/>
+        </filter>
+    </defs>
+</svg>`) +
+    "#displace"
+  );
+}
+
+function applyLiquidGlassToBottomBar() {
+  const bar = document.querySelector<HTMLElement>(".bottombar");
+  const glassLayer = bar?.querySelector<HTMLElement>(".bottombar-glass");
+  if (!bar || !glassLayer) return;
+  const rect = bar.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  const key = `${width}x${height}`;
+  if (glassLayer.dataset.lgKey === key) return;
+  glassLayer.dataset.lgKey = key;
+  const radius = 16;
+  if (HAS_BACKDROP_URL) {
+    const filterUrl = liquidGlassFilterDataUrl(height, width, radius, 10, 100, 2);
+    const value = `url("${filterUrl}") saturate(1.5) brightness(1.1)`;
+    glassLayer.style.backdropFilter = value;
+    (glassLayer.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = value;
+  } else {
+    const fallback = `blur(${Math.max(2, width / 10)}px) saturate(180%)`;
+    glassLayer.style.backdropFilter = fallback;
+    (glassLayer.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = fallback;
+  }
+}
+
+function trackBottomGlass() {
+  cancelAnimationFrame(bottomGlassAnim);
+  const started = performance.now();
+  const step = () => {
+    applyLiquidGlassToBottomBar();
+    if (performance.now() - started < 500) bottomGlassAnim = requestAnimationFrame(step);
+  };
+  bottomGlassAnim = requestAnimationFrame(step);
+}
+
+const HAS_BACKDROP_URL = true;
+
+function applyDisplacementTo(el: HTMLElement, filterId: string, radius: number, depth: number, strength: number, cab: number) {
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  const key = `${width}x${height}`;
+  if (el.dataset.lgKey === key) return;
+  el.dataset.lgKey = key;
+  void filterId;
+  const target = el;
+  if (!HAS_BACKDROP_URL) {
+    const fallback = `blur(${Math.max(2, width / 10)}px) saturate(180%)`;
+    target.style.backdropFilter = fallback;
+    (target.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = fallback;
+    return;
+  }
+  const filterUrl = liquidGlassFilterDataUrl(height, width, radius, depth, strength, cab);
+  const value = `url("${filterUrl}") saturate(1.5) brightness(1.1)`;
+  target.style.backdropFilter = value;
+  (target.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = value;
+}
+
+
+function applyGlassLayers() {
+  ensureGlassLayers();
+  const hosts = document.querySelectorAll<HTMLElement>(
+    ".card, .log-panel, .online-card, .inst-progress-card, .sync-pane, .java-card, .account-row, .dropdown, .dl-panel, .modal-box, #tg-chat",
+  );
+  hosts.forEach((host) => {
+    const layer = host.querySelector<HTMLElement>(".glass-layer, .online-glass");
+    if (layer) {
+      layer.style.backdropFilter = "none";
+      (layer.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = "none";
+    }
+    host.style.backdropFilter = "none";
+    (host.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = "none";
+  });
+}
+
+function ensureGlassLayers() {
+  const hosts = document.querySelectorAll<HTMLElement>(
+    ".card, .log-panel, .online-card, .inst-progress-card, .sync-pane, .java-card, .account-row, .dropdown, .dl-panel, .modal-box, #tg-chat, .bottombar",
+  );
+  hosts.forEach((host) => {
+    if (host.querySelector(":scope > .glass-layer, :scope > .bottombar-glass, :scope > .online-glass")) return;
+    const layer = document.createElement("span");
+    layer.className = "glass-layer";
+    layer.setAttribute("aria-hidden", "true");
+    host.prepend(layer);
+  });
+}
+
+
+requestAnimationFrame(applyLiquidGlassToHomeTiles);
+requestAnimationFrame(applyLiquidGlassToBottomBar);
+requestAnimationFrame(applyGlassLayers);
+window.addEventListener("resize", () => {
+  document.querySelectorAll(".home-action").forEach((t) => {
+    (t as HTMLElement).dataset.lgKey = "";
+  });
+  const bar = document.querySelector<HTMLElement>(".bottombar");
+  const glass = bar?.querySelector<HTMLElement>(".bottombar-glass");
+  if (glass) glass.dataset.lgKey = "";
+  document.querySelectorAll<HTMLElement>(".glass-layer, .online-glass").forEach((el) => {
+    el.dataset.lgKey = "";
+  });
+  requestAnimationFrame(applyLiquidGlassToHomeTiles);
+  requestAnimationFrame(applyLiquidGlassToBottomBar);
+  requestAnimationFrame(applyGlassLayers);
+});
+
+document.querySelector(".bottombar")?.addEventListener("transitionend", (event) => {
+  if (event.propertyName !== "max-height" && event.propertyName !== "height") return;
+  const glass = document.querySelector<HTMLElement>(".bottombar-glass");
+  if (glass) glass.dataset.lgKey = "";
+  applyLiquidGlassToBottomBar();
+});
+
+document.querySelectorAll(".home-action").forEach((buttonEl) => {
+  const button = buttonEl as HTMLElement;
+  let targetX = 0;
+  let targetY = 0;
+  let currentX = 0;
+  let currentY = 0;
+  let raf = 0;
+  const step = () => {
+    currentX += (targetX - currentX) * 0.35;
+    currentY += (targetY - currentY) * 0.35;
+    button.style.transform = `perspective(900px) rotateX(${currentX.toFixed(3)}deg) rotateY(${currentY.toFixed(3)}deg)`;
+    if (Math.abs(targetX - currentX) > 0.01 || Math.abs(targetY - currentY) > 0.01) {
+      raf = requestAnimationFrame(step);
+    } else {
+      raf = 0;
+    }
+  };
+  const kick = () => {
+    if (!raf) raf = requestAnimationFrame(step);
+  };
+  document.addEventListener("pointermove", (event) => {
+    const rect = button.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const halfW = (rect.width * 1.25) / 2;
+    const halfH = (rect.height * 1.25) / 2;
+    const dx = event.clientX - cx;
+    const dy = event.clientY - cy;
+    if (Math.abs(dx) > halfW || Math.abs(dy) > halfH) {
+      targetX = 0;
+      targetY = 0;
+    } else {
+      const nx = halfW > 0 ? dx / halfW : 0;
+      const ny = halfH > 0 ? dy / halfH : 0;
+      targetY = nx * 8;
+      targetX = -ny * 8;
+    }
+    kick();
+  });
+});
+
+// Play button: tilts toward the cursor like the tiles, but gentler.
+{
+  const play = document.querySelector<HTMLElement>("#play");
+  if (play) {
+    let targetX = 0;
+    let targetY = 0;
+    let currentX = 0;
+    let currentY = 0;
+    let raf = 0;
+    const step = () => {
+      currentX += (targetX - currentX) * 0.35;
+      currentY += (targetY - currentY) * 0.35;
+      play.style.transform = `perspective(700px) rotateX(${currentX.toFixed(3)}deg) rotateY(${currentY.toFixed(3)}deg)`;
+      if (Math.abs(targetX - currentX) > 0.01 || Math.abs(targetY - currentY) > 0.01) {
+        raf = requestAnimationFrame(step);
+      } else {
+        raf = 0;
+      }
+    };
+    const kick = () => {
+      if (!raf) raf = requestAnimationFrame(step);
+    };
+    document.addEventListener("pointermove", (event) => {
+      const rect = play.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const halfW = (rect.width * 1.25) / 2;
+      const halfH = (rect.height * 1.25) / 2;
+      const dx = event.clientX - cx;
+      const dy = event.clientY - cy;
+      if (Math.abs(dx) > halfW || Math.abs(dy) > halfH) {
+        targetX = 0;
+        targetY = 0;
+      } else {
+        const nx = halfW > 0 ? dx / halfW : 0;
+        const ny = halfH > 0 ? dy / halfH : 0;
+        targetY = nx * 6;
+        targetX = -ny * 6;
+      }
+      kick();
+    });
+  }
+}
+
+for (const overlay of document.querySelectorAll<HTMLElement>(".modal-overlay")) {
+  document.body.appendChild(overlay);
+}
+
 
 const win = getCurrentWindow();
 document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
@@ -177,7 +621,13 @@ function setInstalling(value: boolean) {
   document.querySelector<HTMLElement>(".bottombar")?.classList.toggle("installing", value);
   if (!value) {
     const fill = document.querySelector<HTMLElement>("#bottom-progress-fill");
-    if (fill) fill.style.width = "0%";
+    if (fill) {
+      fill.style.opacity = "0";
+      window.setTimeout(() => {
+        fill.style.width = "0%";
+        fill.style.opacity = "";
+      }, 850);
+    }
     for (const id of ["#bottom-progress-text", "#bottom-progress-text-over"]) {
       const textEl = document.querySelector<HTMLElement>(id);
       if (textEl) textEl.style.opacity = "";
@@ -344,15 +794,15 @@ function makeRowMenu(onOpen: () => void): HTMLElement {
   return menu;
 }
 
+let pendingDeleteAccount: Account | null = null;
+
 async function renderAccounts() {
-  const activeBox = document.querySelector<HTMLElement>("#account-active");
   const list = document.querySelector<HTMLElement>("#account-list");
-  if (!activeBox || !list) return;
+  if (!list) return;
 
   const accounts = await invoke<Account[]>("list_accounts").catch(() => [] as Account[]);
   accountsCache = accounts;
   activeAccount = accounts.find((a) => a.active) ?? null;
-  activeBox.replaceChildren();
   list.replaceChildren();
 
   const setName = document.querySelector("#set-acc-name");
@@ -385,115 +835,103 @@ async function renderAccounts() {
     }
   }
 
-  if (!activeAccount) {
-    const none = document.createElement("div");
-    none.className = "active-none";
-    none.textContent = "Аккаунт не выбран";
-    activeBox.appendChild(none);
-  } else {
-    const account = activeAccount;
-    const card = document.createElement("div");
-    card.className = "active-card";
-
-    const head = document.createElement("div");
-    head.className = "active-head";
-    const wrap = document.createElement("div");
-    wrap.className = "active-avatar-wrap";
-    wrap.appendChild(makeAvatar(account, true));
-    const info = document.createElement("div");
-    info.className = "active-info";
-    const name = document.createElement("div");
-    name.className = "active-name";
-    name.textContent = account.name;
-    const kind = document.createElement("div");
-    kind.className = "active-kind";
-    kind.textContent = kindLabel(account);
-    const uuid = document.createElement("div");
-    uuid.className = "active-uuid";
-    uuid.textContent = account.uuid;
-    info.append(name, kind, uuid);
-    head.append(wrap, info);
-
-    const actions = document.createElement("div");
-    actions.className = "active-actions";
-
-    const pinBtn = document.createElement("button");
-    pinBtn.className = "btn small";
-    pinBtn.type = "button";
-    pinBtn.textContent = account.pinned ? "Открепить" : "Закрепить";
-    pinBtn.addEventListener("click", () => {
-      void invoke<Account>("toggle_pin_account", { id: account.id })
-        .then(() => {
-          accountError("");
-          return renderAccounts();
-        })
-        .catch((e: unknown) => accountError(String(e)));
-    });
-
-    const delBtn = document.createElement("button");
-    delBtn.className = "btn small danger";
-    delBtn.type = "button";
-    delBtn.textContent = "Удалить";
-    delBtn.addEventListener("click", () => {
-      void invoke("delete_account", { id: account.id })
-        .then(() => {
-          accountError("");
-          return renderAccounts();
-        })
-        .catch((e: unknown) => accountError(String(e)));
-    });
-
-    actions.append(pinBtn, delBtn);
-    card.append(head, actions);
-    activeBox.appendChild(card);
+  if (accounts.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "account-empty";
+    empty.textContent = "Аккаунтов нет — добавьте справа";
+    list.appendChild(empty);
   }
 
-  const saved = accounts
-    .filter((a) => a.id !== activeAccount?.id)
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
-
-  for (const [index, account] of saved.entries()) {
-    const row = document.createElement("div");
-    row.className = "account-row";
+  for (const [index, account] of accounts.entries()) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `account-row${account.active ? " selected" : ""}`;
     row.style.animationDelay = `${index * 45}ms`;
 
-    const wrap = document.createElement("div");
+    const wrap = document.createElement("span");
     wrap.className = "avatar-wrap";
     wrap.appendChild(makeAvatar(account, false));
 
-    const info = document.createElement("div");
+    const info = document.createElement("span");
     info.className = "account-info";
-    const name = document.createElement("div");
+    const name = document.createElement("span");
     name.className = "account-name";
     name.textContent = account.name;
-    const kind = document.createElement("div");
+    const kind = document.createElement("span");
     kind.className = "account-kind";
     kind.textContent = kindLabel(account);
     info.append(name, kind);
 
-    row.append(wrap, info);
+    const delBtn = document.createElement("span");
+    delBtn.className = "icon-btn acc-del";
+    delBtn.innerHTML = trashSvg;
+    delBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      pendingDeleteAccount = account;
+      setText(document.querySelector("#acc-delete-text"), `Аккаунт «${account.name}» будет удалён.`);
+      const modal = document.querySelector<HTMLElement>("#acc-delete-modal");
+      if (modal) modal.hidden = false;
+    });
 
-    if (account.pinned) {
-      const mark = document.createElement("span");
-      mark.className = "pinmark";
-      mark.innerHTML = bookmarkSvg;
-      row.appendChild(mark);
-    }
-
+    row.append(wrap, info, delBtn);
     row.addEventListener("click", () => {
+      if (activeAccount?.id === account.id) return;
       void invoke<Account>("set_active_account", { id: account.id })
         .then(() => {
           accountError("");
-          return renderAccounts();
+          list.querySelectorAll(".account-row.selected").forEach((el) => el.classList.remove("selected"));
+          row.classList.add("selected");
+          activeAccount = account;
+          refreshBottom();
+          const railAvatar = document.querySelector<HTMLImageElement>("#rail-acc-avatar");
+          const railIcon = document.querySelector<HTMLElement>("#rail-acc-icon");
+          if (railIcon) railIcon.hidden = true;
+          if (railAvatar) {
+            railAvatar.hidden = false;
+            railAvatar.src = `https://minotar.net/helm/${encodeURIComponent(account.name)}/48.png`;
+          }
+          const setAvatar = document.querySelector<HTMLImageElement>("#set-acc-avatar");
+          if (setAvatar) {
+            setAvatar.hidden = false;
+            setAvatar.src = `https://minotar.net/helm/${encodeURIComponent(account.name)}/40.png`;
+          }
+          setText(document.querySelector("#set-acc-name"), account.name);
+          setText(document.querySelector("#set-acc-kind"), kindLabel(account));
         })
         .catch((e: unknown) => accountError(String(e)));
     });
-
     list.appendChild(row);
   }
 
   refreshBottom();
 }
+
+document.addEventListener("click", (event) => {
+  const target = event.target as Element;
+  if (target.closest("#acc-delete-cancel")) {
+    pendingDeleteAccount = null;
+    const modal = document.querySelector<HTMLElement>("#acc-delete-modal");
+    if (modal) modal.hidden = true;
+    return;
+  }
+  if (target.id === "acc-delete-modal") {
+    pendingDeleteAccount = null;
+    (target as HTMLElement).hidden = true;
+    return;
+  }
+  if (!target.closest("#acc-delete-confirm")) return;
+  const account = pendingDeleteAccount;
+  pendingDeleteAccount = null;
+  const modal = document.querySelector<HTMLElement>("#acc-delete-modal");
+  if (modal) modal.hidden = true;
+  if (!account) return;
+  void invoke("delete_account", { id: account.id })
+    .then(() => {
+      accountError("");
+      return renderAccounts();
+    })
+    .catch((e: unknown) => accountError(String(e)));
+});
 
 const addMenu = document.querySelector<HTMLElement>("#add-menu");
 const offlineModal = document.querySelector<HTMLElement>("#offline-modal");
@@ -2338,6 +2776,29 @@ async function boot() {
   }
 
   renderOnline(ping);
+  const applyPingStats = (p: ServerStatus | null) => {
+    if (p?.online) {
+      setText(document.querySelector("#stat-server"), "ERRNICRAFT");
+      setText(document.querySelector("#stat-server-note"), `d6.rustix.me:26529 · ${p.latency_ms} мс`);
+      setText(document.querySelector("#stat-players"), `${p.players_online} / ${p.players_max}`);
+      setText(document.querySelector("#stat-ping"), `${p.latency_ms} мс`);
+      setText(document.querySelector("#stat-version"), p.version ? `Версия ${p.version}` : "Версия —");
+      const fillEl = document.querySelector<HTMLElement>("#players-fill");
+      if (fillEl) fillEl.style.width = p.players_max > 0 ? `${Math.round((p.players_online / p.players_max) * 100)}%` : "0%";
+    } else {
+      setText(document.querySelector("#stat-server"), "Недоступен");
+      setText(document.querySelector("#stat-server-note"), "пинг не прошёл");
+      setText(document.querySelector("#stat-players"), "—");
+      setText(document.querySelector("#stat-ping"), "—");
+      setText(document.querySelector("#stat-version"), "Версия —");
+    }
+  };
+  applyPingStats(ping);
+  window.setInterval(async () => {
+    const next = await invoke<ServerStatus>("ping_server", { host: "d6.rustix.me", port: 26529 }).catch(() => null);
+    renderOnline(next);
+    applyPingStats(next);
+  }, 30000);
   if (ping?.online) {
     setText(document.querySelector("#stat-server"), "ERRNICRAFT");
     setText(document.querySelector("#stat-server-note"), `d6.rustix.me:26529 · ${ping.latency_ms} мс`);
